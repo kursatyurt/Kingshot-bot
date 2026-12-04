@@ -68,6 +68,7 @@ namespace Bot.Core.Tasks
             _availableTasks[TaskType.RebelAssault] = new RebelAssaultTask();
             _availableTasks[TaskType.Arena] = new ArenaTask();
             _availableTasks[TaskType.PetsFountain] = new PetsFountainTask();
+            _availableTasks[TaskType.GuardStation] = new GuardStationTask();
             _availableTasks[TaskType.ClaimMissions] = new ClaimMissionsTask();
             _availableTasks[TaskType.ResidentWelcome] = new ResidentWelcomeTask();
             _availableTasks[TaskType.AllianceTechnology] = new AllianceTechnologyTask();
@@ -619,6 +620,7 @@ namespace Bot.Core.Tasks
                 { TaskType.AutoTechnology, 5 },
                 { TaskType.TroopTraining, 6 },     // after Auto Build, which tells it which camps to keep free for upgrades
                 { TaskType.AutoHeal, 7 },
+                { TaskType.GuardStation, 7 },
                 // Free claims last
                 { TaskType.ConquestCollect, 8 },
                 { TaskType.EventRewards, 9 },

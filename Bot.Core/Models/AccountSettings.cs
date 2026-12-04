@@ -31,7 +31,8 @@ namespace Bot.Core.Models
         EventRewards,
         RebelAssault,
         Arena,
-        PetsFountain
+        PetsFountain,
+        GuardStation
     }
 
     public class AccountSettings : INotifyPropertyChanged
