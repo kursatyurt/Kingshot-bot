@@ -28,6 +28,7 @@ namespace Bot.Core.Services
         private SemaphoreSlim _instanceSemaphore = new SemaphoreSlim(1); // Will be initialized with config.TotalRunningInstances
         
         // Throttling mechanisms to prevent overloading
+        private static readonly TimeSpan AccountTimeout = TimeSpan.FromMinutes(30); // a normal account cycle takes 4-5 min
         private SemaphoreSlim _instanceStartupSemaphore = new SemaphoreSlim(1, 1); // Will be initialized with config.TotalRunningInstances
         private int _startupFailureCount = 0;
         private DateTime _lastStartupFailure = DateTime.MinValue;
@@ -477,7 +478,19 @@ namespace Bot.Core.Services
                     // Add a small delay after ADB connection
                     await Task.Delay(1000, cycleToken);
 
-                    accountOverallSuccess = await _taskManager.RunTasksForAccountAsync(account, cycleToken);
+                    // A stuck account (e.g. endless recovery on a hung loading screen) must not hold the whole cycle: the other accounts would sit idle
+                    using var accountCts = CancellationTokenSource.CreateLinkedTokenSource(cycleToken);
+                    var accountRun = _taskManager.RunTasksForAccountAsync(account, accountCts.Token);
+                    if (await Task.WhenAny(accountRun, Task.Delay(AccountTimeout, cycleToken)) == accountRun)
+                    {
+                        accountOverallSuccess = await accountRun;
+                    }
+                    else if (!cycleToken.IsCancellationRequested)
+                    {
+                        _logger.LogError($"⏰ Account {account.AccountName} still running after {AccountTimeout.TotalMinutes:F0} min, cancelling it so the cycle can continue");
+                        accountCts.Cancel();
+                        await Task.WhenAny(accountRun, Task.Delay(TimeSpan.FromSeconds(30))); // grace to unwind; ponytail: a task that ignores cancellation keeps running in the background
+                    }
 
                     if (cycleToken.IsCancellationRequested)
                     {
