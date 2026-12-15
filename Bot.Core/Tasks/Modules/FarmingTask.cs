@@ -1531,13 +1531,15 @@ namespace Bot.Core.Tasks.Modules
                         }
                         else
                         {
-                            logger.LogWarning($"[{account.AccountName}] ⚠️ Boost not activated (no boost item?); gems are never spent on it");
+                            logger.LogWarning($"[{account.AccountName}] ⚠️ Boost not activated (no boost item?)");
+                            if (account.FarmingBoostSettings.BuyWithGems) await HandleBoostPurchaseAsync(account, logger, cancellationToken);
                         }
                     }
                 }
                 else
                 {
                     logger.LogWarning($"[{account.AccountName}] ⚠️ Could not find {boostType} use button");
+                    if (account.FarmingBoostSettings.BuyWithGems) await HandleBoostPurchaseAsync(account, logger, cancellationToken);
                 }
             }
             catch (Exception ex)
@@ -1546,10 +1548,19 @@ namespace Bot.Core.Tasks.Modules
             }
         }
 
+        // Last gem purchase per instance: a failed timer read after buying must not make the next cycle buy again
+        private static readonly ConcurrentDictionary<int, DateTime> _lastBoostPurchase = new();
+
         private async Task HandleBoostPurchaseAsync(AccountSettings account, LogService logger, CancellationToken cancellationToken)
         {
             try
             {
+                var period = TimeSpan.FromHours((int)account.FarmingBoostSettings.SelectedBoostDuration);
+                if (_lastBoostPurchase.TryGetValue(account.InstanceNumber, out var last) && DateTime.UtcNow - last < period)
+                {
+                    logger.LogInfo($"[{account.AccountName}] 💎 Boost already bought {(DateTime.UtcNow - last).TotalHours:F1} h ago, not buying again");
+                    return;
+                }
                 logger.LogInfo($"[{account.AccountName}] 💎 Attempting to purchase boost with gems...");
 
                 // Look for buy-gather button
@@ -1563,6 +1574,7 @@ namespace Bot.Core.Tasks.Modules
                     if (await FindAndClickImageWithTimeoutAsync("gems-buy.png", account.InstanceNumber, logger,
                         threshold: 0.6, timeoutSeconds: 3, useEnhancedMatching: false, searchArea: null, cancellationToken: cancellationToken))
                     {
+                        _lastBoostPurchase[account.InstanceNumber] = DateTime.UtcNow;
                         logger.LogInfo($"[{account.AccountName}] ✅ Successfully purchased boost with gems");
                         await Bot.Core.Utils.Pace.Delay(1000, cancellationToken);
                     }
