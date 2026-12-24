@@ -437,6 +437,67 @@ namespace Bot.Core.Tasks.Modules
             await Bot.Core.Utils.Pace.Delay(1500, cancellationToken);
         }
 
+        private static readonly ConcurrentDictionary<int, int> _freeMarches = new();
+        private const int SliderLeft = 243, SliderWidth = 352, SliderFullX = 530; // a row's slider track on the Deploy page
+
+        /// <summary>
+        /// The Deploy page pre-fills every troop, so the first march took them all and the other marches had none.
+        /// With n free marches each troop row is set to 1/n of what is at home (tapping the track jumps there), so the
+        /// marches share the troops. Rows whose track is still green to its right end are untouched; a row set to 1/n
+        /// is grey there, so it is not set twice while the list scrolls.
+        /// </summary>
+        private async Task SplitTroopsAsync(AccountSettings account, LogService logger, CancellationToken ct)
+        {
+            if (!_freeMarches.TryGetValue(account.InstanceNumber, out var n) || n < 2) return;
+            int x = SliderLeft + SliderWidth / n, inst = account.InstanceNumber, tapped = 0;
+            logger.LogInfo($"[{account.AccountName}] Splitting troops: {n} free marches, each row to 1/{n}");
+            for (int up = 0; up < 3; up++) await SwipeAsync(inst, logger, new Point(360, 700), new Point(360, 1000), 300); // list to the top
+            await Bot.Core.Utils.Pace.Delay(1200, ct);
+            int still = 0;
+            for (int page = 0; page < 14 && !ct.IsCancellationRequested; page++)
+            {
+                var shot = await TakeScreenshotAsync(inst, logger);
+                if (shot == null) break;
+                var rows = FullSliderRows(shot);
+                logger.LogInfo($"[{account.AccountName}] Split page {page}: {rows.Count} untouched rows at y={string.Join(",", rows)}");
+                foreach (var y in rows)
+                {
+                    await ClickAsync(inst, logger, new Point(x, y));
+                    await Bot.Core.Utils.Pace.Delay(300, ct);
+                    tapped++;
+                }
+                var before = await TakeScreenshotAsync(inst, logger);
+                await SwipeAsync(inst, logger, new Point(360, 1000), new Point(360, 700), 500);
+                await Bot.Core.Utils.Pace.Delay(1200, ct);
+                var after = await TakeScreenshotAsync(inst, logger);
+                // the list is at its end when a swipe leaves the screen unchanged (twice, in case a frame was still moving)
+                still = before != null && after != null && before.AsSpan().SequenceEqual(after) ? still + 1 : 0;
+                if (still >= 2) break;
+            }
+            logger.LogInfo($"[{account.AccountName}] Split troops: {tapped} rows set to 1/{n}");
+        }
+
+        // y of every fully visible troop row whose slider is still full (green at x=530, past the 50% mark a split can reach)
+        private static List<int> FullSliderRows(byte[] screenshot)
+        {
+            var rows = new List<int>();
+            using var img = OpenCvSharp.Cv2.ImDecode(screenshot, OpenCvSharp.ImreadModes.Color);
+            if (img.Empty()) return rows;
+            int start = -1;
+            for (int y = 645; y <= 1045; y++)
+            {
+                var px = img.At<OpenCvSharp.Vec3b>(y, SliderFullX); // BGR
+                bool green = px.Item1 > 190 && px.Item2 < 60 && px.Item0 > 100 && px.Item0 < 180; // track green (13,218,138 RGB); grey once set
+                if (green && start < 0) start = y;
+                if ((!green || y == 1045) && start >= 0)
+                {
+                    if (y - start >= 18 && y - start <= 40 && start > 650 && y < 1042) rows.Add((start + y) / 2);
+                    start = -1;
+                }
+            }
+            return rows;
+        }
+
         private static bool IsCyanArea(byte[] screenshot, Rectangle rect)
         {
             using var img = OpenCvSharp.Cv2.ImDecode(screenshot, OpenCvSharp.ImreadModes.Color);
@@ -672,6 +733,9 @@ namespace Bot.Core.Tasks.Modules
 
                         logger.LogInfo($"[{account.AccountName}] 🎯 Attempting to send march for {currentTarget.ResourceType} Level {currentTarget.Level}");
 
+                        // With every march home the map's march counter is missing (read as 1): the side panel's idle March Queue rows give the count
+                        var idleQueues = SidePanelStatus.Latest(inst)?.Wilderness.Count(r => r.Is("March Queue") && r.Idle) ?? 0;
+                        _freeMarches[inst] = Math.Max(currentMarches, idleQueues - marchesSentSuccessfully);
                         bool marchSent = await ProcessSingleMarchAsync(account, logger, cancellationToken, currentTarget, userNotifications);
                         if (marchSent)
                         {
@@ -926,6 +990,7 @@ namespace Bot.Core.Tasks.Modules
                         // Deploy button has priority
                         if (deployFound)
                         {
+                            await SplitTroopsAsync(account, logger, cancellationToken);
                             if (await ClickRandomInRectAsync(account.InstanceNumber, logger, deployRect))
                             {
                                 logger.LogInfo($"[{account.AccountName}] ✅ Clicked deploy button");
@@ -1051,6 +1116,7 @@ namespace Bot.Core.Tasks.Modules
                             if (noDeploy == null) continue;
                             var (lateDeploy, lateRect, _) = _templateMatcher.MatchTemplate(noDeploy, deployButtonPath, account.InstanceNumber,
                                 threshold: TEMPLATE_MATCH_THRESHOLD, scales: UnifiedTemplateMatchingService.StandardScales, searchArea: DeployButtonArea);
+                            if (lateDeploy) await SplitTroopsAsync(account, logger, cancellationToken);
                             if (lateDeploy && await ClickRandomInRectAsync(account.InstanceNumber, logger, lateRect))
                             {
                                 logger.LogInfo($"[{account.AccountName}] ✅ Deploy screen loaded late; clicked deploy button");
